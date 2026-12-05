@@ -3,7 +3,7 @@
     Filename:       io.sd-server.spin2
     Description:    SD card server for concurrent multi-cog access
     Author:         Jesse Burt
-    Started:        Jun 1, 2026
+    Started:        Jan 2, 2024
     Updated:        Dec 5, 2026
     Copyright (c) 2026 - See end of file for terms of use.
 ----------------------------------------------------------------------------------------------------
