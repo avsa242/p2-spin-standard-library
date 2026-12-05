@@ -1,0 +1,408 @@
+{                                                                                                       
+----------------------------------------------------------------------------------------------------
+    Filename:       io.sd-server.spin2
+    Description:    SD card server for concurrent multi-cog access
+    Author:         Jesse Burt
+    Started:        Jun 1, 2026
+    Updated:        Dec 5, 2026
+    Copyright (c) 2026 - See end of file for terms of use.
+----------------------------------------------------------------------------------------------------
+    Serves a single SD card (SPI mode) on any I/O pins
+    File I/O methods signatures are 1:1 to POSIX equivalents found in FlexSpin's libc.a
+    Requires:
+        * FlexSpin libc (include/ subdir from installation added to build path)
+        * 1 cog
+        * 1 lock
+        * 200 longs of RAM (stack)
+}
+{Spin2_v45}
+
+con
+
+    ' fseek() modes
+    #0, SEEK_SET, SEEK_CUR, SEEK_END
+
+    struct sdfs_s(...
+        long lock, ...
+        long cmd, ...
+        long param[5], ...
+        long retval ...
+        )
+
+    ' SD FS cog commands (internal use)
+    CMD_NONE    = 0
+    CMD_MOUNT   = 1
+    CMD_FCLOSE  = 2
+    CMD_FOPEN   = 3
+    CMD_FREAD   = 4
+    CMD_FWRITE  = 5
+    CMD_FSEEK   = 6
+    CMD_FTELL   = 7
+    CMD_OPENDIR = 8
+    CMD_READDIR = 9
+
+
+obj
+
+    libc:  "libc"                               ' FlexSpin standard C library
+
+
+var
+
+    sdfs_s  sdcard
+
+    long    _fs_stack[200]
+
+    byte    _cog
+
+
+pub init(): s
+' Initialize SD server
+'   Returns:    cog ID + 1 of server on success
+'               0 if no cogs are available
+'               -1 if no locks are available
+    deinit()                                    ' stop an already-running instance
+
+    sdcard.lock := locknew()                    ' need one lock
+    if ( sdcard.lock == -1 )
+        DEBUG("[sd] init(): error: no locks available")
+        return 0
+
+    _cog := cogspin(NEWCOG, cog_sd(), @_fs_stack)+1
+
+    return _cog
+
+
+pub deinit()
+' Deinitialize SD server
+    if ( _cog )
+        DEBUG("[sd] deinit(): stopping cog ", udec_(_cog-1) )
+        cogstop(_cog-1)                         ' stop server
+        sdcard.lock := 0
+        sdcard~
+
+
+pub fclose(fh): s
+' Close an open file
+'   fh:         file handle
+'   Returns:    libc fclose() return value
+
+'    DEBUG("[sd] fclose() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)                  ' wait for the SD cog to be free
+
+    sdcard.param[0] := fh                       ' set up the command parameter(s) first
+    sdcard.cmd := CMD_FCLOSE                    ' set the command to signal to the SD cog
+
+    lockrel(sdcard.lock)                        ' give control to the SD cog
+
+    repeat                                      ' wait for the response
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub fopen(nm, md): s
+' Open a file
+'   nm:         filename (pointer to string)
+'   md:         open mode (pointer to string)
+'   Returns:    handle of file on success
+'               0 on failure
+
+'    DEBUG("[sd] fopen() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := nm
+    sdcard.param[1] := md
+    sdcard.cmd := CMD_FOPEN
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+    return
+
+
+
+pub fread(dest, units, unit_sz, fh): s
+' Read data from an open file
+'   dest:       destination to read data to (pointer)
+'   units:      number of units to read
+'   unit_sz:    size of each unit
+'   fh:         handle of opened file
+'   Returns:    number of bytes read
+
+'    DEBUG("[sd] fread() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := dest
+    sdcard.param[1] := units
+    sdcard.param[2] := unit_sz
+    sdcard.param[3] := fh
+    sdcard.cmd := CMD_FREAD
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub fseek(fh, offs, sm): s
+' Seek to a position in an open file
+'   fh:         handle of opened file
+'   offs:       offset within file
+'   sm:         seek mode (SEEK_SET, SEEK_CUR, SEEK_END)
+'   Returns:    0 on success
+'               -1 on failure
+
+'    DEBUG("[sd] fseek() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := fh
+    sdcard.param[1] := offs
+    sdcard.param[2] := sm
+    sdcard.cmd := CMD_FSEEK
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub ftell(fh): s
+' Get the current seek position in an open file
+'   fh:         handle of opened file
+'   Returns:    current seek position
+
+'    DEBUG("[sd] ftell() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := fh
+    sdcard.cmd := CMD_FTELL
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub fwrite(src, unit_sz, nr_units, fh): s
+' Write data to an open file
+'   src:        source of data to write (pointer)
+'   unit_sz:    size of each write unit
+'   nr_units:   number of units to write
+'   fh:         handle of opened file (pointer)
+'   Returns:    number of items written
+'               (= bytes if unit_sz == 1)
+
+'    DEBUG("[sd] fwrite() waiting for lock")
+
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := src
+    sdcard.param[1] := unit_sz
+    sdcard.param[2] := nr_units
+    sdcard.param[3] := fh
+    sdcard.cmd := CMD_FWRITE
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub mount(mp, sck=61, cs=60, mosi=59, miso=58): s | m
+' Mount an SD card
+'   mp:         mount point (pointer to string; usually @"/sd" if it's the only card mounted)
+'   sck:        SPI serial clock pin (default: 61)
+'   cs:         SPI chip select pin (default: 60)
+'   mosi:       SPI master-out slave-in pin (default: 59)
+'   miso:       SPI master-in slave-out pin (default: 58)
+'   Returns:    0 on success
+'               negative numbers on failure
+
+'    DEBUG("[sd] mount() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := mp
+    sdcard.param[1] := sck
+    sdcard.param[2] := cs
+    sdcard.param[3] := mosi
+    sdcard.param[4] := miso
+    sdcard.cmd := CMD_MOUNT
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub opendir(d): s
+' Open a directory
+'   d:          directory name (pointer to string)
+'   Returns:    handle of directory
+'   NOTE: Be sure to include the SD mount point (e.g., for directory 'dir_name': @"/sd/dir_name")
+
+'    DEBUG("[sd] opendir() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := d
+    sdcard.cmd := CMD_OPENDIR
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub readdir(d): s
+' Read a directory
+'   d:          directory (directory handle - returned by opendir() )
+'   Returns:    pointer to dirent structure
+
+'    DEBUG("[sd] readdir() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := d
+    sdcard.cmd := CMD_READDIR
+
+    lockrel(sdcard.lock)
+
+    repeat
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pri cog_sd()
+' SD I/O server cog
+    DEBUG("[sd] SD started")
+    repeat
+        case_fast sdcard.cmd                    ' check for a user-initiated command
+            CMD_MOUNT:
+                'DEBUG("[sd] CMD_MOUNT waiting for lock")
+                repeat                          ' prevent access to the SD card while it's busy
+                until locktry(sdcard.lock)
+
+                ' mount the card with the user-given parameters and pass the return value
+                '   from the vfs layer
+                sdcard.retval := libc.mount(sdcard.param[0], ...
+                                            libc._vfs_open_sdcardx( sdcard.param[1], ...
+                                                                    sdcard.param[2], ...
+                                                                    sdcard.param[3], ...
+                                                                    sdcard.param[4]) )
+                if ( sdcard.retval )
+                    'DEBUG("[sd] CMD_MOUNT error: ", udec_(sdcard.retval) )
+                else
+                    'DEBUG("[sd] CMD_MOUNT: mounted SD card on ", zstr_(sdcard.param[0]))
+                lockrel(sdcard.lock)            ' release control
+
+                sdcard.cmd := CMD_NONE          ' signal the command is complete
+
+            CMD_FCLOSE:
+                'DEBUG("[sd] CMD_FCLOSE waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.fclose(sdcard.param[0])
+                'DEBUG("[sd] CMD_FCLOSE: ", udec_(sdcard.retval) )
+
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+            CMD_FOPEN:
+                'DEBUG("[sd] CMD_FOPEN waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.fopen(sdcard.param[0], sdcard.param[1])
+                'DEBUG("[sd] CMD_FOPEN(", zstr_(sdcard.param[0]), zstr_(sdcard.param[1]), "): ", uhex_(sdcard.retval) )
+
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+            CMD_FREAD:
+                'DEBUG("[sd] CMD_FREAD waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.fread(sdcard.param[0], sdcard.param[1], sdcard.param[2], sdcard.param[3])
+                'DEBUG("[sd] CMD_FREAD: ", udec_(sdcard.retval) )
+
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+            CMD_FWRITE:
+                'DEBUG("[sd] CMD_FWRITE waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.fwrite(sdcard.param[0], sdcard.param[1], sdcard.param[2], sdcard.param[3])
+                DEBUG("[sd] CMD_FWRITE: ", udec_(sdcard.retval) )
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+            CMD_FTELL:
+                'DEBUG("[sd] CMD_FTELL waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.ftell(sdcard.param[0])
+                'DEBUG("[sd] CMD_FTELL: ", udec_(sdcard.retval) )
+
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+            CMD_FSEEK:
+                'DEBUG("[sd] CMD_FSEEK waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.fseek(sdcard.param[0], sdcard.param[1], sdcard.param[2])
+                'DEBUG("[sd] CMD_FSEEK: ", udec_(sdcard.retval) )
+
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+            CMD_OPENDIR:
+'                DEBUG("[sd] CMD_OPENDIR waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.opendir(sdcard.param[0])
+'                DEBUG("[sd] CMD_OPENDIR: ", udec_(sdcard.retval) )
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+            CMD_READDIR:
+'                DEBUG("[sd] CMD_READDIR waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.readdir(sdcard.param[0])
+ '               DEBUG("[sd] CMD_READDIR: ", udec_(sdcard.retval) )
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
