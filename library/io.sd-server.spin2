@@ -1,10 +1,10 @@
-{                                                                                                       
+{
 ----------------------------------------------------------------------------------------------------
     Filename:       io.sd-server.spin2
     Description:    SD card server for concurrent multi-cog access
     Author:         Jesse Burt
     Started:        Jan 2, 2024
-    Updated:        Dec 5, 2026
+    Updated:        Dec 6, 2026
     Copyright (c) 2026 - See end of file for terms of use.
 ----------------------------------------------------------------------------------------------------
     Serves a single SD card (SPI mode) on any I/O pins
@@ -40,6 +40,7 @@ con
     CMD_FTELL   = 7
     CMD_OPENDIR = 8
     CMD_READDIR = 9
+    CMD_FFLUSH  = 10
 
 
 obj
@@ -97,6 +98,26 @@ pub fclose(fh): s
     lockrel(sdcard.lock)                        ' give control to the SD cog
 
     repeat                                      ' wait for the response
+        s := sdcard.retval
+    until sdcard.cmd == CMD_NONE
+
+
+pub fflush(fh): s
+' Flush a file (force write)
+'   fh:         file handle
+'   Returns:    0 on success
+'               EOF on failure
+
+'    DEBUG("[sd] fflush() waiting for lock")
+    repeat
+    until locktry(sdcard.lock)
+
+    sdcard.param[0] := fh
+    sdcard.cmd := CMD_FFLUSH
+
+    lockrel(sdcard.lock)
+
+    repeat
         s := sdcard.retval
     until sdcard.cmd == CMD_NONE
 
@@ -405,4 +426,35 @@ pri cog_sd()
                 lockrel(sdcard.lock)
 
                 sdcard.cmd := CMD_NONE
+            CMD_FFLUSH:
+'                DEBUG("[sd] CMD_FFLUSH waiting for lock")
+                repeat
+                until locktry(sdcard.lock)
+
+                sdcard.retval := libc.fflush(sdcard.param[0])
+ '               DEBUG("[sd] CMD_FFLUSH: ", udec_(sdcard.retval) )
+                lockrel(sdcard.lock)
+
+                sdcard.cmd := CMD_NONE
+
+
+dat
+{
+Copyright 2026 Jesse Burt
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+}
 
