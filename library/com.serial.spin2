@@ -4,8 +4,8 @@
     Description:    Low-level UART serial driver
     Author:         Jesse Burt
     Started:        Jun 28, 2019
-    Updated:        Nov 8, 2025
-    Copyright (c) 2025 - See end of file for terms of use.
+    Updated:        Dec 18, 2026
+    Copyright (c) 2026 - See end of file for terms of use.
 ----------------------------------------------------------------------------------------------------
 
     NOTE: This is based on SmartSerial.spin,
@@ -309,13 +309,17 @@ PUB cog_buffered_io(txpin, rxpin, bit_mode) | ch, p, wsh, pmode, wl, tp
     repeat
         if ( pinr(rxpin) )                      ' new char received?
             ch := rdpin(rxpin) >> wsh           ' grab character + parity bit
-            p := ch.[wl] ^ (pmode & 1)          ' get parity bit (bit # = word length)
-            if ( (ones(ch & $ff) & 1) == p )
-                ' if parity checks out, copy the received byte to the buffer
+            if ( pmode )
+                p := ch.[wl] ^ (pmode & 1)      ' get parity bit (bit # = word length)
+                if ( (ones(ch & $ff) & 1) == p )
+                    ' if parity checks out, copy the received byte to the buffer
+                    rxbuff.buffer[rxbuff.head & RXBUFF_MASK] := ch
+                    rxbuff.head++
+                else
+                    _parity_err++               ' track number of parity errors
+            else                                ' no parity; just copy the byte
                 rxbuff.buffer[rxbuff.head & RXBUFF_MASK] := ch
                 rxbuff.head++
-            else
-                _parity_err++                   ' track number of parity errors
         if ( (txbuff.head <> txbuff.tail) and ( (tp == false) or pinr(txpin) ) )
             ' send the next available character if there is one and the smartpin is ready
             ch := txbuff.buffer[txbuff.tail & TXBUFF_MASK]
@@ -381,7 +385,7 @@ PUB rx_check = getchar_noblock
 
 DAT
 {
-Copyright 2025 Jesse Burt
+Copyright 2026 Jesse Burt
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 associated documentation files (the "Software"), to deal in the Software without restriction,
